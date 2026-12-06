@@ -13,6 +13,10 @@
   Works with <a href="#supported-agents">Claude Code</a>, <a href="#supported-agents">OpenAI Codex</a>, <a href="#antigravity">Antigravity</a>, <a href="#supported-agents">Gemini CLI</a>, <a href="#supported-agents">Cursor</a>, <a href="#supported-agents">GitHub Copilot</a> and <a href="#supported-agents">more</a>.
 </p>
 
+<p align="center">
+  <a href="https://magithar.com/skill-land"><b>magithar.com/skill-land</b></a>
+</p>
+
 ---
 
 <p align="center">
