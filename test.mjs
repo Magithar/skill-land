@@ -7,7 +7,7 @@
 // Writes only inside a temp HOME, never the caller's real skill directories.
 
 import { execFileSync } from "child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, chmodSync } from "fs";
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, existsSync, readFileSync, chmodSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -457,6 +457,89 @@ t("no SKILL.md anywhere fails",          [empty, "--for", "codex"], 1, /no SKILL
   r = at("--for", "codex");
   check("install passes when the shared copy matches",
     r.code === 0 && /demo is ready/.test(r.out) && !/~\/\.agents/.test(r.out), r.out);
+}
+
+// First-run mistakes, and links copied from the browser. git's insteadOf points
+// github.com at local repos, so none of this needs the network.
+{
+  const check = (name, ok, out) => {
+    if (ok) { pass++; console.log(`  pass  ${name}`); }
+    else { fail++; console.log(`  FAIL  ${name}\n${out}`); }
+  };
+  const gh = join(SANDBOX, "gh");
+  const repo = join(gh, "me", "pack.git");
+  const home = join(SANDBOX, "link-home");
+  const temp = join(SANDBOX, "link-tmp");
+  for (const d of [repo, home, temp]) mkdirSync(d, { recursive: true });
+  const env = { ...process.env, HOME: home, TMPDIR: temp,
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `url.file://${gh}/.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/" };
+  const git = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.test",
+    "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...a], { env, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const skill = (dir, name, text) => {
+    mkdirSync(join(repo, dir), { recursive: true });
+    writeFileSync(join(repo, dir, "SKILL.md"), `---\nname: ${name}\n---\n${text}\n`);
+  };
+  git("init", "--quiet", "-b", "main");
+  skill("skills/one", "one", "main");
+  skill("skills/one/examples/inner", "inner", "nested");
+  skill("skills/two", "two", "main");
+  mkdirSync(join(repo, "docs"));
+  writeFileSync(join(repo, "docs", "readme.md"), "docs\n");
+  git("add", "."); git("commit", "--quiet", "-m", "a");
+  const sha = git("rev-parse", "HEAD");
+  git("tag", "v1");
+  git("switch", "--quiet", "-c", "feature/x");
+  skill("skills/one", "one", "from the branch");
+  git("commit", "--quiet", "-am", "b"); git("switch", "--quiet", "main");
+
+  const go = (source, ...args) => run([source, "--for", "claude", "--skip-security", ...args], { env });
+  const got = () => { try { return readFileSync(join(home, ".claude", "skills", "one", "SKILL.md"), "utf-8"); } catch { return ""; } };
+  const clean = (r) => r.code === 1 && /^\s*error  /.test(r.out) && !/node:internal|Buffer|at .*mjs/.test(r.out);
+  const U = "https://github.com/me/pack";
+
+  let r = go("me/nope");
+  check("a missing repo is a plain error", clean(r) && /no GitHub repo me\/nope, or it is private/.test(r.out), r.out);
+  r = go("./nope");
+  check("a missing local folder is a plain error", clean(r) && /no such folder: \.\/nope/.test(r.out), r.out);
+  r = go(join(oneSkill, "nested", "demo", "SKILL.md"));
+  check("a local file is a plain error", clean(r) && /pass the folder/.test(r.out), r.out);
+  r = run(["me/pack", "--for", "codex"], { env: { ...env, PATH: empty } });
+  check("missing git is a plain error", clean(r) && /git is not installed/.test(r.out), r.out);
+
+  const fakeBin = join(SANDBOX, "fakebin");
+  mkdirSync(fakeBin);
+  writeFileSync(join(fakeBin, "curl"), "#!/bin/sh\necho 'curl: (56) The requested URL returned error: 404' >&2\nexit 56\n", { mode: 0o755 });
+  r = run(["https://example.com/SKILL.md", "--for", "codex"], { env: { ...env, PATH: fakeBin } });
+  check("a missing raw file is a plain error", clean(r) && /nothing found at https:\/\/example\.com/.test(r.out) && !/curl/.test(r.out), r.out);
+
+  r = go(`${U}/tree/main/skills/one`);
+  check("a folder link installs that skill", r.code === 0 && /main/.test(got()) && /me\/pack\/skills\/one/.test(r.out), r.out);
+  r = go(`${U}/tree/feature/x/skills/one?tab=readme#top`);
+  check("a folder link on a branch with a slash", r.code === 0 && /from the branch/.test(got()), r.out);
+  r = go(`${U}/blob/v1/skills/one/SKILL.md`);
+  check("a SKILL.md link at a tag", r.code === 0 && !/from the branch/.test(got()), r.out);
+  r = go(`${U}/tree/${sha}/skills/one`, "--verify");
+  check("a permalink verifies", r.code === 0, r.out);
+  r = go(`${U}/tree/main/skills`);
+  check("a link to a folder of skills refuses to guess, and names the source",
+    clean(r) && /3 skills found in me\/pack\/skills;/.test(r.out), r.out);
+  r = go(`${U}/tree/main/skills/gone`);
+  check("a link to a missing folder is a plain error", clean(r) && /no folder "skills\/gone" in me\/pack at main/.test(r.out), r.out);
+  r = go(`${U}/tree/gone/skills/one`);
+  check("a link to a missing branch is a plain error", clean(r) && /no branch or tag "gone"/.test(r.out), r.out);
+  r = go(`${U}/blob/main/docs/readme.md`);
+  check("a link to another file is a plain error", clean(r) && /not a SKILL\.md/.test(r.out), r.out);
+  r = go(`${U}/tree/main/%2e%2e/%2e%2e`);
+  check("a link cannot leave the repo", clean(r) && /cannot read this GitHub link/.test(r.out), r.out);
+  r = go("github.com/me/pack", "--skill", "two");
+  check("a GitHub URL without https", r.code === 0, r.out);
+  check("no temporary clones are left behind", readdirSync(temp).length === 0, readdirSync(temp).join("\n"));
+
+  const { version } = JSON.parse(readFileSync(join(HERE, "package.json"), "utf-8"));
+  check("--version prints only the version", run(["--version"]).out === version + "\n", run(["--version"]).out);
+  r = run([oneSkill, "--for", "claude,claude-code", "--dry-run"]);
+  check("--for claude means claude-code, once", (r.out.match(/would write/g) || []).length === 1 && /\.claude\/skills/.test(r.out), r.out);
 }
 
 rmSync(SANDBOX, { recursive: true, force: true });

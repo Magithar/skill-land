@@ -31,7 +31,7 @@ npx skill-land Magithar/SKILLmama --for codex --verify      # audit an existing 
 ```
 
 The examples throughout use [SKILLmama](https://github.com/Magithar/SKILLmama), a capability
-discovery skill by the same author. Any GitHub repo, local folder or `SKILL.md` works as a source.
+discovery skill by the same author. Any GitHub repo, GitHub link to a skill, or local folder works as a source.
 
 Or install it globally:
 
@@ -66,11 +66,16 @@ Node 18 or later. No dependencies.
 npx skill-land <source> --for <agent> [options]
 ```
 
-`<source>` is `owner/repo`, a GitHub URL, a raw `.md` URL, or a local path.
+`<source>` is `owner/repo`, a GitHub URL, a raw `.md` URL, or a local folder. A GitHub link to one
+skill's folder works too, copied straight from the browser, on any branch, tag or commit:
+
+```bash
+npx skill-land https://github.com/anthropics/skills/tree/main/skills/pdf --for claude-code
+```
 
 | Option | Effect |
 |---|---|
-| `--for <agent>` | target agent; repeatable or comma-separated |
+| `--for <agent>` | target agent; repeatable or comma-separated (`claude` is short for `claude-code`) |
 | `--skill <name>` | which skill, when the source contains several |
 | `--all` | every skill in the source, not just one |
 | `--verbose` | per-skill detail when `--all` (default: one line each) |
@@ -81,6 +86,7 @@ npx skill-land <source> --for <agent> [options]
 | `--skip-security` | skip the SkillSpector scan (acknowledged, not silent) |
 | `--strict` | refuse to install anything SkillSpector flags |
 | `--list` | show known agents and their directories |
+| `--version` | print the version |
 
 ```bash
 # install and verify

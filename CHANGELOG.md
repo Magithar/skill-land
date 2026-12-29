@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **GitHub links to a skill's folder**, or to its `SKILL.md`, work as a source, on any branch, tag or
+  full commit id. A folder link was refused, and a link to `SKILL.md` downloaded GitHub's web page.
+- `--for claude` is accepted for `claude-code`.
+- `--version` (and `-v`) prints the version.
+
+### Fixed
+- **A missing repo, missing folder or failed download is a one-line error**, not a Node stack trace.
+  The same goes for a missing `git`, a lost connection, and a local file given instead of a folder.
+- A mistyped repo no longer stops to ask for a GitHub username. Saved credentials still work.
+- "Skills found" and "no SKILL.md found" errors name the source, not a temporary directory.
+- Temporary clones are removed when a run stops with an error.
+
 ## 1.8.0
 
 `--verify` and installs now account for every directory an agent reads. A CI check that passed
