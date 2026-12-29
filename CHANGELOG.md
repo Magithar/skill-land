@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0
 
 ### Added
 - **GitHub links to a skill's folder**, or to its `SKILL.md`, work as a source, on any branch, tag or
