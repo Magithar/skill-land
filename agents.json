@@ -1,5 +1,5 @@
 {
-  "_comment": "Per-agent skill directories. Verified 2026-08-07 against skills@1.5.18. Agents marked broken:true are ones where `npx skills add -a <agent> -g` reports success but writes to ~/.agents/skills instead of the directory below, because isUniversalAgent() (cli.mjs:1678) classifies any agent whose PROJECT dir is .agents/skills as universal and discards its globalSkillsDir.",
+  "_comment": "Per-agent skill directories. `global` and `alsoWrite` are written on install. `alsoReads` lists directories the agent also loads from but skill-land does not write to; --verify counts a skill found there as installed. ~/.agents/skills checked 2026-12-29: codex 0.172.0 (app-server skills/list), Gemini CLI 0.64.0 (gemini skills list) and agy 1.4.0 (agy -p /skills) each listed a skill present only there; Cursor, GitHub Copilot, opencode and Amp document it as a user-level location.",
   "agents": {
     "claude-code": {
       "display": "Claude Code",
@@ -7,7 +7,6 @@
       "project": ".claude/skills",
       "file": "SKILL.md",
       "restart": false,
-      "broken": false,
       "discover": {
         "cmd": [
           "claude",
@@ -23,7 +22,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": false,
-      "broken": true,
+      "alsoReads": ["~/.agents/skills"],
       "discover": {
         "cmd": [
           "codex",
@@ -35,7 +34,7 @@
       }
     },
     "antigravity": {
-      "_paths": "LIVE VERIFIED against agy 1.1.27 on 2026-09-05: a uniquely-named canary skill was planted in each candidate directory and `agy -p /skills` run from a neutral workspace. Read as global: ~/.gemini/config/skills, ~/.gemini/skills, ~/.gemini/antigravity-cli/skills — matching the maintainer statement in google-antigravity/antigravity-cli#103 comment 5547952239. NOT read: ~/.agents/skills (appears only when its parent is the active workspace, i.e. `--add-dir $HOME`, which is project-local behavior, not global) and ~/.gemini/antigravity/skills (app.asar defines ~/.gemini/antigravity as IDE_OLD_DATA_DIR, the legacy IDE data dir migrating to ~/.gemini/antigravity-ide; never a skills root). Project dir .agents/skills is read only when the directory is a registered workspace — cwd alone was not enough; .antigravity/skills and .agy/skills are not read at all. language_server hardcodes no .gemini/*/skills literal: skills_paths is a repeated protobuf field the client fills in.",
+      "_paths": "LIVE VERIFIED against agy 1.1.27 on 2026-09-05: a uniquely-named canary skill was planted in each candidate directory and `agy -p /skills` run from a neutral workspace. Read as global: ~/.gemini/config/skills, ~/.gemini/skills, ~/.gemini/antigravity-cli/skills — matching the maintainer statement in google-antigravity/antigravity-cli#103 comment 5547952239. ~/.agents/skills was not read globally at 1.1.27 but is at agy 1.4.0 (2026-12-29: a skill present only there was listed from a neutral directory). NOT read: ~/.gemini/antigravity/skills (app.asar defines ~/.gemini/antigravity as IDE_OLD_DATA_DIR, the legacy IDE data dir migrating to ~/.gemini/antigravity-ide; never a skills root). Project dir .agents/skills is read only when the directory is a registered workspace — cwd alone was not enough; .antigravity/skills and .agy/skills are not read at all. language_server hardcodes no .gemini/*/skills literal: skills_paths is a repeated protobuf field the client fills in.",
       "display": "Antigravity",
       "global": "~/.gemini/config/skills",
       "alsoWrite": [
@@ -45,7 +44,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": true,
-      "broken": true,
+      "alsoReads": ["~/.agents/skills"],
       "discover": {
         "cmd": [
           "agy",
@@ -61,7 +60,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": true,
-      "broken": true,
+      "alsoReads": ["~/.agents/skills"],
       "discover": {
         "cmd": [
           "agy",
@@ -77,7 +76,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": false,
-      "broken": true,
+      "alsoReads": ["~/.agents/skills"],
       "discover": {
         "cmd": [
           "gemini",
@@ -93,7 +92,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": false,
-      "broken": true
+      "alsoReads": ["~/.agents/skills"]
     },
     "github-copilot": {
       "display": "GitHub Copilot",
@@ -101,7 +100,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": false,
-      "broken": true
+      "alsoReads": ["~/.agents/skills"]
     },
     "opencode": {
       "display": "opencode",
@@ -109,15 +108,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": false,
-      "broken": true
-    },
-    "firebender": {
-      "display": "Firebender",
-      "global": "~/.firebender/skills",
-      "project": ".agents/skills",
-      "file": "SKILL.md",
-      "restart": false,
-      "broken": true
+      "alsoReads": ["~/.agents/skills"]
     },
     "amp": {
       "display": "Amp",
@@ -125,7 +116,7 @@
       "project": ".agents/skills",
       "file": "SKILL.md",
       "restart": false,
-      "broken": true
+      "alsoReads": ["~/.agents/skills"]
     }
   }
 }

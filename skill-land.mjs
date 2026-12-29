@@ -1,11 +1,8 @@
 #!/usr/bin/env node
 // skill-land — install an agent skill and verify it actually landed.
 //
-// Exists because `npx skills add -a <agent> -g` reports success while writing to
-// ~/.agents/skills for 13 agents (Codex, Antigravity, Cursor, Copilot, ...). The
-// correct path is in its registry and never read: isUniversalAgent() (cli.mjs:1678)
-// classifies any agent whose PROJECT dir is .agents/skills as "universal" and
-// discards its globalSkillsDir. Every such failure exits 0.
+// Exists because installers report success without reading anything back, and
+// which directories an agent reads differs per agent and changes over time.
 //
 // This tool owns the path table and refuses to exit 0 on an unverified install.
 
@@ -496,12 +493,15 @@ function runSkill(skillPath, root, quiet) {
     const bases = isProject
       ? [resolve(a.project)]
       : [a.global, ...(a.alsoWrite || [])].map(expand);
+    // Read by the agent but never written by an install, only checked.
+    const readOnlyBases = isProject || dryRun ? [] : (a.alsoReads || []).map(expand);
 
     if (!quiet) console.log(`  ${a.display}`);
 
     const baseResults = [];
 
-    for (const base of bases) {
+    for (const base of [...bases, ...readOnlyBases]) {
+      const readOnly = verifyOnly || readOnlyBases.includes(base);
       const destDir = join(base, skillName);
 
       targetCount++;
@@ -520,7 +520,7 @@ function runSkill(skillPath, root, quiet) {
         // A write that throws is a failed install, not a crash. Report it the
         // same way as a failed read-back so one exit path covers both.
         let writeErr = null;
-        if (!verifyOnly) {
+        if (!readOnly) {
           try {
             mkdirSync(dirname(target), { recursive: true });
             // copyFileSync follows links: install the bytes, never a link back into the
@@ -540,26 +540,37 @@ function runSkill(skillPath, root, quiet) {
       const absent = badFiles.length === files.length
         && badFiles.every((b) => b.checks.some((c) => c.name === "file exists" && !c.pass));
       const extras = verifyOnly ? findLeftovers(destDir, files) : [];
-      baseResults.push({ destDir, badFiles, passed: badFiles.length === 0, absent, extras });
-      baseSummaries.push({ destDir, passed: badFiles.length === 0, absent, extras,
-                           n: files.length - badFiles.length });
+      baseResults.push({ destDir, readOnly, badFiles, passed: badFiles.length === 0, absent, extras });
     }
 
     if (!dryRun) {
-      // An install lives in ONE directory the agent reads. Requiring every
-      // fallback to hold a copy manufactures failures: skill-land writes three
-      // paths for Antigravity, but a skill complete in any one of them IS
-      // installed. Installing still demands all three, since it just wrote them.
-      const agentPassed = verifyOnly
+      // Verifying needs one complete copy, not one per directory: a directory with
+      // no copy is fine. A copy that differs is not. The agent reads it too and may
+      // load it instead (Gemini CLI prefers ~/.agents/skills over its own directory),
+      // so a good copy elsewhere does not make it an install. Installing also
+      // demands every directory it just wrote.
+      const conflicts = baseResults.filter((r) => r.readOnly && !r.passed && !r.absent);
+      const agentPassed = !conflicts.length && (verifyOnly
         ? baseResults.some((r) => r.passed)
-        : baseResults.every((r) => r.passed);
+        : baseResults.every((r) => r.passed || r.readOnly));
       if (!agentPassed) {
         skillFailed++;
         for (const r of baseResults) for (const b of r.badFiles) bad.push(b);
       }
+      // Once a good copy is found, a directory that simply has none is not a
+      // problem to report. An install only mentions a directory it did not write
+      // when the copy there conflicts.
+      const found = baseResults.some((r) => r.passed);
+      const shown = baseResults.filter((r) => verifyOnly
+        ? !(found && r.absent && !r.extras.length)
+        : !r.readOnly || conflicts.includes(r));
+      const conflictNote = found && conflicts.length
+        ? `${a.display} also reads the differing copy and may load it instead; update or remove it` : "";
+      baseSummaries.push(...shown.map((r) => ({ ...r, n: files.length - r.badFiles.length,
+        note: conflicts.includes(r) ? conflictNote : "" })));
 
       if (!quiet) {
-        for (const r of baseResults) {
+        for (const r of shown) {
           const n = files.length - r.badFiles.length;
           const warnLeftovers = () => {
             if (r.extras.length) console.log(`    ${amber("WARN")}  ${leftoverLine(r.destDir, r.extras)}`);
@@ -580,14 +591,12 @@ function runSkill(skillPath, root, quiet) {
           if (r.badFiles.length > 10) console.log(`            ... and ${r.badFiles.length - 10} more file(s)`);
           warnLeftovers();
         }
-        if (verifyOnly && agentPassed && baseResults.some((r) => !r.passed))
-          console.log(`    note  complete in at least one directory ${a.display} reads; that is an install`);
+        if (conflictNote) console.log(`    note  ${conflictNote}`);
       }
     }
 
     if (quiet) continue;
     if (!dryRun && a.restart) console.log(`    note  restart ${a.display} fully; skills load at startup`);
-    if (a.broken) console.log(`    note  \`npx skills add -a ${agent} -g\` writes to ~/.agents/skills instead`);
     console.log();
   }
 
@@ -601,6 +610,7 @@ function runSkill(skillPath, root, quiet) {
     // buries the only thing that is actionable: which directory is wrong, and how.
     for (const b of baseSummaries.filter((x) => !x.passed)) {
       console.log(`        x ${tilde(b.destDir)}  ${b.absent ? "not installed" : `${b.n}/${files.length} files`}`);
+      if (b.note) console.log(`          ${b.note}`);
     }
     for (const b of baseSummaries.filter((x) => x.extras.length)) {
       console.log(`        ! ${leftoverLine(b.destDir, b.extras)}`);
@@ -755,13 +765,14 @@ if (argv.includes("-h") || argv.includes("--help")) {
 }
 
 if (argv.includes("--list")) {
-  console.log("\n  agent             skills directory                       npx skills");
-  console.log("  " + "-".repeat(70));
+  console.log("\n  agent             installs to                            also reads");
+  console.log("  " + "-".repeat(74));
   for (const [k, a] of Object.entries(AGENTS)) {
-    console.log(`  ${k.padEnd(17)} ${a.global.padEnd(38)} ${a.broken ? "wrong dir" : "ok"}`);
+    const writes = [a.global, ...(a.alsoWrite || [])], reads = a.alsoReads || ["-"];
+    for (let i = 0; i < Math.max(writes.length, reads.length); i++)
+      console.log(`  ${(i ? "" : k).padEnd(17)} ${(writes[i] || "").padEnd(38)} ${reads[i] || ""}`.trimEnd());
   }
-  console.log("\n  wrong dir  `npx skills add -a <agent> -g` writes to ~/.agents/skills, which");
-  console.log("             this agent never reads. skill-land installs to the directory above.\n");
+  console.log("\n  --verify needs one complete copy in any of these, and no copy that differs.\n");
   process.exit(0);
 }
 
@@ -788,8 +799,8 @@ if (!targets.length) die(`no --for <agent> given\n         known: ${Object.keys(
 for (const t of targets) if (!AGENTS[t]) die(`unknown agent "${t}"\n         known: ${Object.keys(AGENTS).join(", ")}`);
 
 const isProject = flag("--project");
-const dryRun = flag("--dry-run");
 const verifyOnly = flag("--verify");
+const dryRun = flag("--dry-run") && !verifyOnly; // --verify already writes nothing
 const discoverFlag = flag("--discover");
 const skipSecurity = flag("--skip-security");
 const strict = flag("--strict");

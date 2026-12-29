@@ -77,7 +77,7 @@ mkdirSync(empty, { recursive: true });
 console.log("\nskill-land\n");
 
 t("--list shows the agent table",        ["--list"], 0, /claude-code/);
-t("--list names upstream misroutes",     ["--list"], 0, /codex\s+~\/\.codex\/skills\s+wrong dir/);
+t("--list shows where else an agent reads", ["--list"], 0, /codex\s+~\/\.codex\/skills\s+~\/\.agents\/skills/);
 t("no arguments shows the quick start",  [], 0, /Get started[\s\S]*skill-land --list/);
 t("--help exits 0",                      ["--help"], 0, /--for <agent>/);
 
@@ -233,7 +233,14 @@ t("no SKILL.md anywhere fails",          [empty, "--for", "codex"], 1, /no SKILL
   run([multi, "--for", "antigravity"]);
   rmSync(join(HOME, ".gemini", "skills", "pack"), { recursive: true, force: true });
   t("verify passes when complete in one of several read paths",
-    [multi, "--for", "antigravity", "--verify"], 0, /that is an install/);
+    [multi, "--for", "antigravity", "--verify"], 0, /^(?![\s\S]*not installed)[\s\S]*verified existing install/);
+
+  // A differing copy in one of them fails: Antigravity may load that one.
+  mkdirSync(join(HOME, ".gemini", "skills", "pack"), { recursive: true });
+  writeFileSync(join(HOME, ".gemini", "skills", "pack", "SKILL.md"), "---\nname: pack\n---\nold\n");
+  t("verify fails when one of several read paths differs",
+    [multi, "--for", "antigravity", "--verify"], 1, /Antigravity also reads the differing copy/);
+  rmSync(join(HOME, ".gemini", "skills", "pack"), { recursive: true, force: true });
 
   // But installing still demands every path it just wrote to.
   t("install still requires all paths",
@@ -403,6 +410,53 @@ t("no SKILL.md anywhere fails",          [empty, "--for", "codex"], 1, /no SKILL
   r = run([clash, "--all", "--for", "claude-code"]);
   check("--all refuses skills that would overwrite each other", r.code === 1
     && /would overwrite each other/.test(r.out) && !existsSync(join(skillsDir, "same")), r.out);
+}
+
+// ~/.agents/skills: read by most agents, never written by an install.
+{
+  const check = (name, ok, out) => {
+    if (ok) { pass++; console.log(`  pass  ${name}`); }
+    else { fail++; console.log(`  FAIL  ${name}\n${out}`); }
+  };
+  const home = join(SANDBOX, "shared-home");
+  const shared = join(home, ".agents", "skills", "demo");
+  mkdirSync(shared, { recursive: true });
+  const body = readFileSync(join(oneSkill, "nested", "demo", "SKILL.md"));
+  writeFileSync(join(shared, "SKILL.md"), body);
+  const at = (...args) => run([oneSkill, ...args], { env: { ...process.env, HOME: home } });
+
+  const readers = "codex,antigravity,antigravity-cli,gemini-cli,cursor,github-copilot,opencode,amp";
+  let r = at("--for", readers, "--verify");
+  check("verify accepts ~/.agents/skills for every agent that reads it",
+    r.code === 0 && (r.out.match(/OK\s+~\/\.agents\/skills\/demo/g) || []).length === 8 && !/FAIL/.test(r.out), r.out);
+  r = at("--for", "claude-code", "--verify");
+  check("verify rejects ~/.agents/skills for Claude Code", r.code === 1 && /not installed/.test(r.out), r.out);
+
+  writeFileSync(join(shared, "SKILL.md"), body + "stale\n");
+  r = at("--for", "codex", "--verify");
+  check("verify fails a stale copy in ~/.agents/skills", r.code === 1 && /content matches source/.test(r.out), r.out);
+  r = at("--for", "codex");
+  const conflict = (out) => /OK\s+~\/\.codex\/skills\/demo/.test(out)
+    && /FAIL\s+~\/\.agents\/skills\/demo/.test(out) && /may load it instead/.test(out) && !/✓/.test(out);
+  check("install fails on a differing shared copy, and leaves it alone",
+    r.code === 1 && conflict(r.out) && existsSync(join(home, ".codex", "skills", "demo", "SKILL.md"))
+    && /stale/.test(readFileSync(join(shared, "SKILL.md"), "utf-8")) && !/npx skills/.test(r.out), r.out);
+  r = at("--for", "codex", "--verify");
+  check("verify fails a differing copy beside a good one", r.code === 1 && conflict(r.out), r.out);
+  r = at("--for", "codex", "--verify", "--all");
+  check("verify --all fails a differing copy and says why", r.code === 1 && /may load it instead/.test(r.out), r.out);
+
+  // --verify wins over --dry-run, and neither claims a write to a read-only directory.
+  r = at("--for", "codex", "--verify", "--dry-run");
+  check("--verify --dry-run verifies", r.code === 1 && !/would write/.test(r.out), r.out);
+  r = at("--for", "codex", "--dry-run");
+  check("--dry-run lists only directories an install writes",
+    r.code === 0 && /would write\s+~\/\.codex/.test(r.out) && !/~\/\.agents/.test(r.out), r.out);
+
+  writeFileSync(join(shared, "SKILL.md"), body);
+  r = at("--for", "codex");
+  check("install passes when the shared copy matches",
+    r.code === 0 && /demo is ready/.test(r.out) && !/~\/\.agents/.test(r.out), r.out);
 }
 
 rmSync(SANDBOX, { recursive: true, force: true });

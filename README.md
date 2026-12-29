@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Installs an agent skill to the directory the agent <b>actually reads</b>, then reads every file back and exits non-zero if it didn't land. Built because <code>npx skills add -g</code> reports success while writing somewhere 13 agents never look. It also audits skills you already have, whatever installed them, and can ask a fresh agent session whether it really sees the skill.<br/><br/>
+  Installs an agent skill to the directory the agent <b>actually reads</b>, then reads every file back and exits non-zero if it didn't land. It also audits skills you already have, whatever installed them, and can ask a fresh agent session whether it really sees the skill.<br/><br/>
   Works with <a href="#supported-agents">Claude Code</a>, <a href="#supported-agents">OpenAI Codex</a>, <a href="#antigravity">Antigravity</a>, <a href="#supported-agents">Gemini CLI</a>, <a href="#supported-agents">Cursor</a>, <a href="#supported-agents">GitHub Copilot</a> and <a href="#supported-agents">more</a>.
 </p>
 
@@ -43,20 +43,20 @@ Node 18 or later. No dependencies.
 
 ### Supported agents
 
-| Agent | `--for` | Upstream `skills add -g` |
-|-------|---------|--------------------------|
-| Claude Code | `claude-code` | works |
-| OpenAI Codex | `codex` | writes to the wrong directory |
-| Antigravity | `antigravity` | writes to the wrong directory ([details](#antigravity)) |
-| Antigravity CLI | `antigravity-cli` | writes to the wrong directory |
-| Gemini CLI | `gemini-cli` | writes to the wrong directory |
-| Cursor | `cursor` | writes to the wrong directory |
-| GitHub Copilot | `github-copilot` | writes to the wrong directory |
-| opencode | `opencode` | writes to the wrong directory |
-| Firebender | `firebender` | writes to the wrong directory |
-| Amp | `amp` | writes to the wrong directory |
+| Agent | `--for` | Installs to | Also reads |
+|-------|---------|-------------|------------|
+| Claude Code | `claude-code` | `~/.claude/skills` | |
+| OpenAI Codex | `codex` | `~/.codex/skills` | `~/.agents/skills` |
+| Antigravity | `antigravity` | three directories ([details](#antigravity)) | `~/.agents/skills` |
+| Antigravity CLI | `antigravity-cli` | `~/.gemini/antigravity-cli/skills` | `~/.agents/skills` |
+| Gemini CLI | `gemini-cli` | `~/.gemini/skills` | `~/.agents/skills` |
+| Cursor | `cursor` | `~/.cursor/skills` | `~/.agents/skills` |
+| GitHub Copilot | `github-copilot` | `~/.copilot/skills` | `~/.agents/skills` |
+| opencode | `opencode` | `~/.config/opencode/skills` | `~/.agents/skills` |
+| Amp | `amp` | `~/.config/agents/skills` | `~/.agents/skills` |
 
-`skill-land --list` prints every agent with the directories it writes to.
+`--verify` needs one complete copy in any directory the agent reads, and no copy that differs.
+`skill-land --list` prints every directory, including all three for Antigravity.
 
 ---
 
@@ -97,37 +97,22 @@ skill-land ~/.agents/skills --for antigravity --verify --all
 
 ## Why this exists
 
-`npx skills add -a <agent> -g` reports success while writing to the wrong directory
-for 13 agents, including Codex, Antigravity, Cursor, GitHub Copilot, Gemini CLI and
-opencode. Reproduced against `skills@1.5.22` (latest) on 2026-08-08:
+Installers report success without reading anything back. If a copy is partial, stale or in a
+directory the agent does not read, the install still says "Done" and the skill never shows up.
+`skill-land` reads every file back and exits non-zero when something is missing or different.
 
-```
-$ npx skills add Magithar/SKILLmama -a codex -g -y
-  copy → Codex
-  ✓ SKILLmama (copied)
-    → ~/.agents/skills/skillmama
-  Done!
-$ echo $?
-0
-$ ls ~/.codex/skills/
-                        # empty. Codex never sees it.
-```
+Which directories an agent reads also changes. Earlier versions of this README said
+`npx skills add -g` wrote to a directory, `~/.agents/skills`, that Codex, Gemini CLI, Cursor and
+others never read. **That is no longer true.** Checked on 2026-12-29:
 
-The correct path is in the CLI's own registry and never read. `isUniversalAgent()`
-(`dist/cli.mjs:1678`) classifies any agent whose *project* directory is
-`.agents/skills` as "universal", and `getAgentBaseDir()` then routes it to the
-canonical store, discarding `globalSkillsDir`:
+| Agent | Reads `~/.agents/skills` | How it was checked |
+|---|---|---|
+| Codex 0.172.0 | yes | a skill present only there was listed by `codex app-server` (`skills/list`) |
+| Gemini CLI 0.64.0 | yes | a skill present only there was listed by `gemini skills list` |
+| Antigravity (`agy` 1.4.0) | yes | a skill present only there was listed by `agy -p /skills` |
+| Cursor, GitHub Copilot, opencode, Amp | yes | their documentation; not tested live |
 
-```js
-function isUniversalAgent(type) {
-	return agents[type].skillsDir === ".agents/skills";
-}
-```
-
-Every failure of this kind exits 0. Nothing in the ecosystem checks the install took.
-
-A second, separate bug: `-a claude-code,antigravity` is rejected as "Invalid agents"
-while both names appear in the valid list it prints.
+So a global install made by the `skills` CLI is in a place these agents look, and `--verify` counts it.
 
 ---
 
@@ -148,9 +133,24 @@ Self-contained skills are unaffected — the directory holds one file, so one fi
 Multi-file skills are the reason this matters: `impeccable` ships 148 files, and an install
 of only its `SKILL.md` leaves every `node .../scripts/context.mjs` reference dangling.
 
-Where an agent has several directories it reads, `--verify` counts the skill as installed if
-it is **complete in any one of them**. Requiring every fallback to hold a copy reports
-working installs as broken.
+Where an agent reads several directories, `--verify` needs a complete copy in **one of them**.
+A directory with no copy is fine: requiring every fallback to hold one reports working installs
+as broken.
+
+A copy that **differs** from the source fails, even beside a good one, because the agent may load
+it instead. Gemini CLI 0.64.0 does: with an old copy in `~/.agents/skills` and a new one in
+`~/.gemini/skills`, it loads the old one. Installing checks for this too:
+
+```
+  Gemini CLI
+    OK    ~/.gemini/skills/dup  1/1 file
+    FAIL  ~/.agents/skills/dup  0/1 file
+            x SKILL.md
+              content matches source: 49 bytes sha c63e350bd8c8 vs 47 bytes sha d895f6e179f6
+    note  Gemini CLI also reads the differing copy and may load it instead; update or remove it
+```
+
+`skill-land` never changes or deletes that other copy.
 
 ### Leftover files
 
@@ -181,7 +181,8 @@ next to the new one, and `--verify` only looks at the new one. A skill removed f
 never looked at. There is no uninstall command, so delete the old directory by hand.
 
 Tested against: truncated file, wrong skill in the right place, missing file,
-unwritable destination, and a real `npx skills add` install (correctly reported FAIL).
+unwritable destination, and a skill present only in
+`~/.agents/skills` (reported OK for agents that read it, FAIL for Claude Code).
 
 ---
 
@@ -197,21 +198,26 @@ That question is unanswerable today even if your setup works, because nothing in
 the ecosystem reads an install back:
 
 ```
-$ skill-land ~/.agents/skills --for antigravity --verify --all
+$ skill-land ~/.agents/skills --for claude-code --verify --all
 
   source   /Users/you/.agents/skills
-  skills   1 found
-  impeccable                    FAIL  0/3
-        x ~/.gemini/config/skills/impeccable/SKILL.md
-          file exists: ~/.gemini/config/skills/impeccable/SKILL.md
-        x ~/.gemini/skills/impeccable/SKILL.md
-          content matches source: 10401 bytes sha abd76e36cf1d vs 10401 bytes sha a1ea82ce80f4
-  1 skill, 3 failed
+  skills   14 found
+  archify                       FAIL  312 files
+        x ~/.claude/skills/archify  not installed
+  hyperframes-animation         OK    122 files
+  ...
+  impeccable                    FAIL  148 files
+        x ~/.claude/skills/impeccable  111/148 files
+  ...
+  14 skills, 2 failed
 ```
 
-That middle line is why the check compares hashes and not sizes: both files are
-10401 bytes and they are not the same file. A copy that drifted after install
-looks identical to `ls`.
+`impeccable` is why the check compares every file: the directory is there and looks installed to
+`ls`, but 37 of its 148 files are missing or differ from the source.
+
+The source is what installs are compared against. If the agent reads the source directory itself
+(`~/.agents/skills` with `--for codex`), each skill matches itself, so this confirms the location
+and not that the files are current. Compare against the original repo for that.
 
 One line per skill, because a report nobody reads verifies nothing; `--verbose`
 restores the full per-target output. Failing paths are always named — a summary
@@ -361,6 +367,9 @@ contains `skillsPaths` and `skills_paths`, so this is a configurable list rather
 single directory, and the maintainer statement covers the CLI — whether the IDE surface
 reads the same list is **unverified**.
 
+At `agy` 1.4.0 it also reads `~/.agents/skills` (see below); `--verify` looks there too, but
+`skill-land` does not write to it.
+
 Checked against the shipped binaries (Antigravity 2026-07-30 build, inspected
 2026-09-05). `language_server` contains **no** `.gemini/*/skills` literal at all:
 `skills_paths` is a repeated protobuf field, so the client passes the list in, and
@@ -378,7 +387,10 @@ migrated to `~/.gemini/antigravity-ide`. It was never a skills root. No longer w
 
 ### Live verification
 
-Confirmed against **`agy` 1.1.27 on 2026-09-05**, not inferred. A uniquely-named
+**`agy` 1.4.0, 2026-12-29:** `~/.agents/skills` is now read globally. A skill present only there was
+listed by `agy -p /skills` from a neutral directory. The other directories were not retested.
+
+**`agy` 1.1.27, 2026-09-05:** all five candidates were tested. A uniquely-named
 canary skill was planted in each candidate directory and `agy -p "/skills"` run from
 a neutral workspace:
 
@@ -387,16 +399,10 @@ a neutral workspace:
 | `~/.gemini/config/skills` | **yes** |
 | `~/.gemini/skills` | **yes** |
 | `~/.gemini/antigravity-cli/skills` | **yes** |
-| `~/.agents/skills` | no |
+| `~/.agents/skills` | no (yes as of 1.4.0) |
 | `~/.gemini/antigravity/skills` | no |
 
-All three directories `skill-land` writes to are read. The two it does not write to
-are not.
-
-`~/.agents/skills` appears **only** when its parent is the active workspace
-(`agy --add-dir $HOME`) — that is project-local behaviour, not a global search path,
-which is exactly what [#103](https://github.com/google-antigravity/antigravity-cli/issues/103)
-is asking to change. Confirmed still open at 1.1.27.
+All three directories `skill-land` writes to are read.
 
 Two side findings: project-local `.agents/skills` is read only when the directory is
 a **registered workspace** — being the current directory was not enough — and
@@ -433,7 +439,7 @@ $ skill-land product-on-purpose/pm-skills --for codex
 - Not a content transformer: no per-platform rewrites
 
 skill-land **installs and verifies**. One `SKILL.md` works across all of these agents; the failure
-mode here is a wrong-path bug, not a content-format problem.
+mode here is a missing, partial or stale copy, not a content-format problem.
 
 ---
 
@@ -441,7 +447,7 @@ mode here is a wrong-path bug, not a content-format problem.
 
 ```
 skill-land.mjs              the CLI: resolve, scan, copy, read back, discover
-agents.json                 every agent's skill directories; broken: true marks upstream misroutes
+agents.json                 every agent's skill directories
 test.mjs                    test suite (node test.mjs)
 CHANGELOG.md                release notes, one section per version
 .github/workflows/
@@ -451,8 +457,9 @@ CHANGELOG.md                release notes, one section per version
 
 ### Adding an agent
 
-Edit `agents.json`. `broken: true` marks agents where the upstream CLI misroutes a
-global install, which is what drives the warning note.
+Edit `agents.json`. `global` and `alsoWrite` are the directories installs go to. `alsoReads` lists
+others the agent loads from, which only `--verify` checks. Confirm each one against the real agent
+or its documentation, and note the version and date.
 
 ---
 
@@ -464,8 +471,8 @@ short-lived token from the GitHub identity of `.github/workflows/publish.yml`.
 
 ```bash
 # bump version in package.json, add a CHANGELOG section, commit, then:
-git tag v1.8.0
-git push origin v1.8.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 CI runs the tests, refuses to publish a version that already exists, checks the tag matches

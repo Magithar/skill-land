@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.8.0
+
+`--verify` and installs now account for every directory an agent reads. A CI check that passed
+while a second, differing copy was present will now exit 1.
+
+### Fixed
+- **`--verify` no longer fails skills in `~/.agents/skills` that the agent loads.** Codex, Gemini
+  CLI, Antigravity, Cursor, GitHub Copilot, opencode and Amp all read that directory
+  now, but `--verify` reported such a skill as `not installed` and exited 1. It now looks there for
+  every agent except Claude Code. Install locations are unchanged.
+- **Removed the claim that `npx skills add -g` writes where agents never look**, from the README,
+  the `--list` table and the note printed after each install. It is out of date.
+- **A differing copy in another directory the agent reads now fails, for installs and `--verify`.**
+  A good copy elsewhere used to be enough, but Gemini CLI loads `~/.agents/skills` over its own
+  directory, so an old copy there won while the run said `verified`. Installs report that copy and
+  exit 1; they never change it. This also applies to Antigravity's three directories.
+- `--verify --dry-run` verifies. It used to print `would write` and check nothing.
+
+### Changed
+- `--list` shows every directory each agent reads, in place of the `npx skills` column.
+- When `--verify` finds a skill, it no longer lists the agent's other directories that have no copy.
+- `agents.json`: `broken` is gone; `alsoReads` lists directories an agent reads but installs skip.
+
+### Removed
+- **Firebender.** The product ended on 2026-10-31. `--for firebender` is now an unknown agent.
+  Skills already in `~/.firebender/skills` are left in place.
+
 ## 1.7.2
 
 Docs and CI only; the installer is unchanged from 1.7.1.
