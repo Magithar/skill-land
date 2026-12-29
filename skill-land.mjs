@@ -39,29 +39,102 @@ const tilde = (p) => p === homedir() || p.startsWith(homedir() + "/") ? "~" + p.
 
 // ---------------------------------------------------------------- source
 
-// Accepts: owner/repo | https://github.com/owner/repo | raw .md URL | local path
+// Accepts: owner/repo | https://github.com/owner/repo | a GitHub link to a folder
+// or SKILL.md inside a repo | raw .md URL | local path
 function resolveSource(input) {
-  if (existsSync(input) && statSync(input).isDirectory())
-    return { kind: "dir", dir: resolve(input), label: resolve(input) };
+  if (existsSync(input)) {
+    if (statSync(input).isDirectory()) return { kind: "dir", dir: resolve(input), label: resolve(input) };
+    die(`"${input}" is a file\n         pass the folder that contains SKILL.md`);
+  }
+  // Clearly a path, so never look for it on GitHub.
+  if (/^(\.{1,2}(\/|$)|\/|~)/.test(input)) die(`no such folder: ${input}`);
+
+  const gh = input.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([^?#]*)/i);
+  const [owner, repo, view, ...rest] = gh ? gh[1].split("/").filter(Boolean) : [];
+  if (view === "tree" || view === "blob") {
+    let parts;
+    try { parts = rest.map(decodeURIComponent); } catch { die(`cannot read this GitHub link: ${input}`); }
+    if (view === "blob" && parts.pop() !== "SKILL.md")
+      die(`this link is to a file that is not a SKILL.md\n         link to the skill's folder, or to its SKILL.md`);
+    if (!parts.length || parts.some((p) => p === "." || p === ".." || /[\/\\]/.test(p)))
+      die(`cannot read this GitHub link: ${input}`);
+    const slug = `${owner}/${repo}`;
+    return { kind: "repo", url: `https://github.com/${slug}.git`, label: slug, refAndPath: parts };
+  }
 
   if (/^https?:\/\/.*\.md(\?.*)?$/i.test(input))
     return { kind: "raw", url: input, label: input };
 
-  const slug = input.replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/, "").replace(/\/$/, "");
+  const slug = (gh ? gh[1] : input).replace(/\/$/, "").replace(/\.git$/, "");
   if (!/^[\w.-]+\/[\w.-]+$/.test(slug))
-    die(`cannot parse source "${input}"\n         expected owner/repo, a github URL, a raw .md URL, or a local path`);
+    die(`cannot parse source "${input}"\n         expected owner/repo, a GitHub URL, a raw .md URL, or a local path`);
   return { kind: "repo", url: `https://github.com/${slug}.git`, label: slug };
 }
 
-function fetchSource(src, tmp) {
-  if (src.kind === "dir") return src.dir;
-  if (src.kind === "raw") {
-    const dest = join(tmp, "SKILL.md");
-    execFileSync("curl", ["-fsSL", src.url, "-o", dest], { stdio: "pipe" });
-    return tmp;
+// Runs git or curl for a fetch. A mistyped name is the most likely first mistake,
+// so a failure is one plain sentence, never a stack trace. Without
+// GIT_TERMINAL_PROMPT=0 git answers a mistyped repo by asking for a GitHub
+// username. Saved credentials still work, so private repos do too.
+function fetchWith(bin, args) {
+  try {
+    return execFileSync(bin, args, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } });
+  } catch (e) {
+    if (e.code === "ENOENT") die(`${bin} is not installed, and it is needed to fetch ${src.label}`);
+    const err = String(e.stderr || e.message).trim();
+    if (/could not resolve|failed to connect|couldn't connect|timed out|connection (refused|reset)/i.test(err))
+      die(`cannot reach the server to fetch ${src.label}\n         check your connection and try again`);
+    // Matched on the message: curl exits 22 or 56 for this, depending on the HTTP version.
+    const http = src.kind === "raw" && err.match(/returned error: (\d+)/);
+    if (http) die(http[1] === "404" ? `nothing found at ${src.label}\n         check the link`
+      : `the server refused ${src.label} (HTTP ${http[1]})`);
+    if (/not found|could not read username|authentication failed|not appear to be a git repository|does not exist/i.test(err))
+      die(`no GitHub repo ${src.label}, or it is private\n         check the spelling; for a private repo, sign git in to GitHub first`);
+    die(`cannot fetch ${src.label}\n         ${err.split("\n").pop()}`);
   }
-  execFileSync("git", ["clone", "--depth", "1", "--quiet", src.url, tmp], { stdio: "pipe" });
-  return tmp;
+}
+
+// Returns the fetched root, and the folder in it to look for skills in. They
+// differ only for a link to a folder: the root stays the whole repo, because a
+// skill may link to files elsewhere in its own repo.
+function fetchSource(src, tmp) {
+  if (src.kind === "dir") return { root: src.dir, within: src.dir };
+  if (src.kind === "raw") {
+    fetchWith("curl", ["-fsSL", src.url, "-o", join(tmp, "SKILL.md")]);
+    return { root: tmp, within: tmp };
+  }
+  if (!src.refAndPath) {
+    fetchWith("git", ["clone", "--depth", "1", "--quiet", src.url, tmp]);
+    return { root: tmp, within: tmp };
+  }
+
+  // In .../tree/feature/x/skills/pdf nothing marks where the branch name ends,
+  // so take the longest one the repo has. A permalink has a full commit id.
+  const parts = src.refAndPath;
+  let ref = /^[0-9a-f]{40}$/.test(parts[0]) ? parts[0] : null, used = 1;
+  if (!ref) {
+    const refs = new Set(fetchWith("git", ["ls-remote", "--heads", "--tags", src.url])
+      .split("\n").map((l) => l.split("\t")[1]));
+    for (used = parts.length; used > 0 && !ref; used--) {
+      const name = parts.slice(0, used).join("/");
+      ref = [`refs/heads/${name}`, `refs/tags/${name}`].find((r) => refs.has(r)) || null;
+      if (ref) break;
+    }
+    if (!ref) die(`no branch or tag "${parts[0]}" in ${src.label}`);
+  }
+  fetchWith("git", ["init", "--quiet", tmp]);
+  fetchWith("git", ["-C", tmp, "fetch", "--depth", "1", "--quiet", src.url, ref]);
+  fetchWith("git", ["-C", tmp, "checkout", "--quiet", "FETCH_HEAD"]);
+
+  const path = parts.slice(used).join("/");
+  const within = join(tmp, path);
+  let real = "";
+  try { real = realpathSync(within); } catch { /* reported below */ }
+  const rootReal = realpathSync(tmp);
+  if ((real !== rootReal && !real.startsWith(rootReal + "/")) || !statSync(real).isDirectory())
+    die(`no folder "${path}" in ${src.label} at ${parts.slice(0, used).join("/")}`);
+  if (path) src.label += `/${path}`;
+  return { root: tmp, within };
 }
 
 // ---------------------------------------------------------------- discovery
@@ -108,9 +181,11 @@ function findSkills(root) {
 // Never silently pick one skill out of many. A repo with 78 skills must not
 // install an arbitrary one and report success.
 function selectSkill(root, wanted) {
+  // A link straight to a skill's folder already picked it, whatever is nested inside.
+  if (src.refAndPath && !wanted && existsSync(join(root, "SKILL.md"))) return join(root, "SKILL.md");
   const hits = findSkills(root);
   if (!hits.length)
-    die(`no SKILL.md found under ${root}\n         searched ${MAX_DEPTH} levels deep`);
+    die(`no SKILL.md found in ${tilde(src.label)}\n         searched ${MAX_DEPTH} levels deep`);
 
   const named = hits.map((p) => ({
     path: p,
@@ -121,7 +196,7 @@ function selectSkill(root, wanted) {
     const w = wanted.toLowerCase();
     const match = named.filter((n) => n.name.toLowerCase() === w);
     if (!match.length)
-      die(`no skill named "${wanted}" in ${root}\n         available: ${named.map((n) => n.name).join(", ")}`);
+      die(`no skill named "${wanted}" in ${tilde(src.label)}\n         available: ${named.map((n) => n.name).join(", ")}`);
     if (match.length > 1)
       die(`"${wanted}" is ambiguous, ${match.length} matches:\n         ${match.map((m) => m.path.replace(root, ".")).join("\n         ")}`);
     return match[0].path;
@@ -130,7 +205,7 @@ function selectSkill(root, wanted) {
   if (named.length > 1) {
     const shown = named.slice(0, 15).map((n) => `           ${n.name.padEnd(28)} ${n.path.replace(root, ".")}`);
     die(
-      `${named.length} skills found in ${root}; refusing to guess.\n` +
+      `${named.length} skills found in ${tilde(src.label)}; refusing to guess.\n` +
       `         Pick one with --skill <name>, or --all for every one of them:\n` +
       shown.join("\n") +
       (named.length > 15 ? `\n           ... and ${named.length - 15} more` : "")
@@ -146,7 +221,7 @@ function selectSkill(root, wanted) {
 function selectAll(root) {
   const hits = findSkills(root);
   if (!hits.length)
-    die(`no SKILL.md found under ${root}\n         searched ${MAX_DEPTH} levels deep`);
+    die(`no SKILL.md found in ${tilde(src.label)}\n         searched ${MAX_DEPTH} levels deep`);
   return hits;
 }
 
@@ -719,6 +794,11 @@ function firstRunBanner() {
 // ---------------------------------------------------------------- main
 
 const argv = process.argv.slice(2);
+// Before the banner: the answer is one line.
+if (argv.includes("--version") || argv.includes("-v")) {
+  console.log(JSON.parse(readFileSync(join(HERE, "package.json"), "utf-8")).version);
+  process.exit(0);
+}
 firstRunBanner();
 // Bare `skill-land` is what a newcomer types first: show the three commands that
 // matter, not the whole option reference.
@@ -742,7 +822,8 @@ if (argv.includes("-h") || argv.includes("--help")) {
   console.log(`
   skill-land <source> --for <agent> [options]
 
-    <source>     owner/repo | github URL | raw .md URL | local path
+    <source>     owner/repo | GitHub URL, or a link to one skill's folder
+                 | raw .md URL | local path
 
   Options
     --for <agent>   target agent (repeatable, or comma-separated)
@@ -757,6 +838,7 @@ if (argv.includes("-h") || argv.includes("--help")) {
     --skip-security skip the SkillSpector scan (acknowledged, not silent)
     --strict        refuse to install anything SkillSpector flags
     --list          show known agents and their directories
+    --version       print the version
 
   Copies every file in the skill, then reads each back. Exits non-zero if any
   file did not land where the agent actually reads.
@@ -794,7 +876,8 @@ const VALUE_FLAGS = new Set(["--for", "--skill"]);
 const source = argv.find((a, i) => !a.startsWith("--") && !VALUE_FLAGS.has(argv[i - 1]));
 if (!source) die("no source given");
 
-const targets = values("--for").map((s) => s.trim()).filter(Boolean);
+const ALIASES = { claude: "claude-code" };
+const targets = [...new Set(values("--for").map((s) => s.trim()).filter(Boolean).map((s) => ALIASES[s] || s))];
 if (!targets.length) die(`no --for <agent> given\n         known: ${Object.keys(AGENTS).join(", ")}`);
 for (const t of targets) if (!AGENTS[t]) die(`unknown agent "${t}"\n         known: ${Object.keys(AGENTS).join(", ")}`);
 
@@ -814,50 +897,48 @@ if (allSkills && values("--skill").length)
 
 const src = resolveSource(source);
 const tmp = mkdtempSync(join(tmpdir(), "skill-install-"));
+// On exit, not in a finally: die() exits directly and would leave the clone behind.
+process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
 let failed = 0;
 let leftovers = 0;
 const skipped = [];
 const landed = [];
 
-try {
-  const root = fetchSource(src, tmp);
-  const skillPaths = allSkills ? selectAll(root) : [selectSkill(root, values("--skill")[0])];
+const { root, within } = fetchSource(src, tmp);
+const skillPaths = allSkills ? selectAll(within) : [selectSkill(within, values("--skill")[0])];
 
-  // With --all the per-skill detail becomes a wall nobody reads, and an unread
-  // report verifies nothing. Collapse to one line each unless asked otherwise.
-  // Two skills that install under one directory name would overwrite each other
-  // and both read back as verified (each check runs right after its own write).
-  // Refuse before writing anything.
-  const byName = new Map();
-  for (const p of skillPaths) {
-    const n = skillNameOf(p, root);
-    byName.set(n, [...(byName.get(n) || []), p]);
-  }
-  const clashes = [...byName].filter(([, ps]) => ps.length > 1);
-  if (clashes.length)
-    die(`${clashes.length} install name(s) shared by more than one skill; they would overwrite each other:\n` +
-      clashes.map(([n, ps]) => `           ${n}  ${ps.map((p) => p.replace(root, ".")).join(", ")}`).join("\n") +
-      `\n         Give each a distinct frontmatter name, or install them one by one with --skill.`);
+// With --all the per-skill detail becomes a wall nobody reads, and an unread
+// report verifies nothing. Collapse to one line each unless asked otherwise.
+// Two skills that install under one directory name would overwrite each other
+// and both read back as verified (each check runs right after its own write).
+// Refuse before writing anything.
+const byName = new Map();
+for (const p of skillPaths) {
+  const n = skillNameOf(p, root);
+  byName.set(n, [...(byName.get(n) || []), p]);
+}
+const clashes = [...byName].filter(([, ps]) => ps.length > 1);
+if (clashes.length)
+  die(`${clashes.length} install name(s) shared by more than one skill; they would overwrite each other:\n` +
+    clashes.map(([n, ps]) => `           ${n}  ${ps.map((p) => p.replace(root, ".")).join(", ")}`).join("\n") +
+    `\n         Give each a distinct frontmatter name, or install them one by one with --skill.`);
 
-  const quiet = allSkills && !verbose;
-  if (quiet) console.log(`\n  source   ${src.label}\n  skills   ${skillPaths.length} found`);
+const quiet = allSkills && !verbose;
+if (quiet) console.log(`\n  source   ${src.label}\n  skills   ${skillPaths.length} found`);
 
-  for (const skillPath of skillPaths) {
-    const r = runSkill(skillPath, root, quiet);
-    failed += r.failed;
-    leftovers += r.leftovers || 0;
-    if (r.skipped) skipped.push(r.name);
-    else if (!r.failed) landed.push(r.fmName || r.name);
-  }
+for (const skillPath of skillPaths) {
+  const r = runSkill(skillPath, root, quiet);
+  failed += r.failed;
+  leftovers += r.leftovers || 0;
+  if (r.skipped) skipped.push(r.name);
+  else if (!r.failed) landed.push(r.fmName || r.name);
+}
 
-  if (allSkills) {
-    const n = skillPaths.length;
-    console.log(`  ${n} skill${n === 1 ? "" : "s"}, ${failed} failed${skipped.length ? `, ${skipped.length} skipped by --strict` : ""}`);
-    if (skipped.length) console.log(`  skipped  ${skipped.join(", ")}`);
-    console.log();
-  }
-} finally {
-  rmSync(tmp, { recursive: true, force: true });
+if (allSkills) {
+  const n = skillPaths.length;
+  console.log(`  ${n} skill${n === 1 ? "" : "s"}, ${failed} failed${skipped.length ? `, ${skipped.length} skipped by --strict` : ""}`);
+  if (skipped.length) console.log(`  skipped  ${skipped.join(", ")}`);
+  console.log();
 }
 
 // Once per agent, not per skill: a listing is one session however many skills.
