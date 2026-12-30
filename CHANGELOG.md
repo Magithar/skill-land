@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.11.0
 
 ### Added
 - **Plain `skill-land` shows what your agents have.** It lists the skills in the folders each agent
