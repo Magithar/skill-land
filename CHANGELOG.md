@@ -8,6 +8,10 @@
   whose version differs from one agent to another. It only reads folders. `skill-land --verbose`
   lists every skill with its folder.
 
+### Changed
+- **The README is short.** It opens with what plain `skill-land` shows. The research, full option list
+  and release steps moved to `docs/`.
+
 ## 1.10.0
 
 ### Added
