@@ -465,9 +465,11 @@ mode here is a missing, partial or stale copy, not a content-format problem.
 skill-land.mjs              the CLI: resolve, scan, copy, read back, discover
 agents.json                 every agent's skill directories
 test.mjs                    test suite (node test.mjs)
+check-agents.mjs            asks real agents which directories they read, against agents.json
 CHANGELOG.md                release notes, one section per version
 .github/workflows/
   check.yml                 runs the tests on every push and pull request
+  agents.yml                runs check-agents.mjs every week with the latest Codex and Gemini CLI
   publish.yml               publishes to npm on a v* tag
 ```
 
@@ -477,6 +479,11 @@ Edit `agents.json`. `global` and `alsoWrite` are the directories installs go to.
 others the agent loads from, which only `--verify` checks. Confirm each one against the real agent
 or its documentation, and note the version and date. `detect` is how a missing `--for` finds the
 agent: a command on `PATH`, or a directory holding more than `skills`, which an install creates.
+
+`node check-agents.mjs` checks the table against the Codex and Gemini CLI on your machine. It plants
+a test skill in every directory in the table, inside a temporary home, and compares what each agent
+lists. No login is needed. It runs weekly in CI; the other agents are not covered and still need
+checking by hand.
 
 ---
 
