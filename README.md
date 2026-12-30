@@ -12,6 +12,14 @@
   See which skills your AI agents have, install new ones where each agent <b>actually reads</b> them, and check that they landed.
 </p>
 
+---
+
+<p align="center">
+  <a href="#install-a-skill">Install</a> • <a href="docs/usage.md">Usage</a> • <a href="#supported-agents">Agents</a> • <a href="docs/verify.md">Verified</a> • <a href="docs/usage.md#auditing-a-whole-directory">Auditing</a> • <a href="docs/verify.md#does-the-agent-actually-load-it---discover">Discover</a> • <a href="#security-scan">Security Scan</a> • <a href="#antigravity">Antigravity</a> • <a href="docs/development.md">Development</a> • <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+---
+
 ```bash
 npx skill-land
 ```
