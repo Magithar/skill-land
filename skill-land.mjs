@@ -9,11 +9,12 @@
 import { execFileSync } from "child_process";
 import { createHash } from "crypto";
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync,
+  accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync,
   readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from "fs";
 import { homedir, tmpdir } from "os";
-import { basename, dirname, join, relative, resolve } from "path";
+import { basename, delimiter, dirname, join, relative, resolve } from "path";
+import { createInterface } from "readline";
 import { fileURLToPath } from "url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -519,24 +520,36 @@ function runSkill(skillPath, root, quiet) {
     + `\n                Scanned WITHOUT it: a baseline from an untrusted repo can hide real findings.`
     : "";
   const SCAN_LINE = {
-    pass:        () => `  security SAFE  ${scan.detail}${baselineNote}`,
+    pass:        () => `  security SAFE  ${verbose ? scan.detail : "by SkillSpector"}${baselineNote}`,
     caution:     () => `  security CAUTION  ${scan.detail}${findings}${baselineNote}`,
     flagged:     () => `  security FLAGGED  ${scan.detail}${findings}\n           SkillSpector flags ~44% of known-good skills; review, don't just trust it.\n           --strict to refuse installing flagged skills.${baselineNote}`,
     error:       () => `  security ERROR  ${scan.detail}  — treated as NOT scanned`,
-    unavailable: () => `  security NOT SCANNED  skillspector not on PATH\n           uv tool install git+https://github.com/NVIDIA/skillspector.git`,
+    unavailable: () => `  security NOT SCANNED  ` + (verbose
+      ? `skillspector not on PATH\n           uv tool install git+https://github.com/NVIDIA/skillspector.git`
+      : `the optional scanner is not installed`),
     skipped:     () => `  security NOT SCANNED  --skip-security given`,
   };
 
   if (quiet) {
     process.stdout.write(`  ${(fm.name || skillName).slice(0, 28).padEnd(30)}`);
+  } else if (!verbose) {
+    console.log(`\n  skill    ${fm.name || skillName}  from ${tilde(src.label)}  (${files.length} file${files.length === 1 ? "" : "s"}, ${fmtBytes(totalBytes)})`);
   } else {
   console.log(`\n  source   ${tilde(src.label)}`);
   console.log(`  skill    ${fm.name || "(no frontmatter name)"}  [${files.length} file${files.length === 1 ? "" : "s"}, ${fmtBytes(totalBytes)}, SKILL.md sha ${files[0].hash.slice(0,12)}]`);
   console.log(`  from     ${skillPath.replace(root, ".")}`);
   }
   if (!verifyOnly && !quiet) {
-    // Always shown, with or without a scanner. Counts and quotes only.
-    if (contents.length) {
+    // Always shown, with or without a scanner. Counts and quotes only. One line
+    // by default, naming only what is worth stopping for.
+    if (contents.length && !verbose) {
+      const named = new Set(["credential refs", "destructive commands"]);
+      console.log("  contains " + contents.map((c) => {
+        const names = c.sample.slice(0, 2).join(", ") + (c.distinct > 2 ? `, +${c.distinct - 2} more` : "");
+        return `${c.count} ${c.count === 1 ? c.label.slice(0, -1) : c.label}${named.has(c.label) ? ` (${names})` : ""}`;
+      }).join(", "));
+      console.log("           --verbose lists them all");
+    } else if (contents.length) {
       console.log("  contains");
       for (const c of contents) {
         const more = c.distinct > c.sample.length ? `, +${c.distinct - c.sample.length} more` : "";
@@ -745,6 +758,52 @@ function discover(agent, names) {
   return missing;
 }
 
+// ---------------------------------------------------------------- which agent
+
+// Agents that look installed here: a command on PATH, or a config directory with
+// something in it besides `skills`, which an install by this tool would create.
+// Only ever used to offer choices, so a leftover directory costs one extra line.
+function detectAgents() {
+  const onPath = (bin) => (process.env.PATH || "").split(delimiter).some((d) => {
+    try { accessSync(join(d, bin), constants.X_OK); return statSync(join(d, bin)).isFile(); } catch { return false; }
+  });
+  const inUse = (dir) => {
+    try { return readdirSync(expand(dir)).some((n) => n !== "skills" && n !== ".DS_Store"); } catch { return false; }
+  };
+  return Object.keys(AGENTS).filter((k) => {
+    const d = AGENTS[k].detect;
+    return d && (d.bin.some(onPath) || (d.dir && inUse(d.dir)));
+  });
+}
+
+// Asks rather than installing to everything found: writing instructions into an
+// agent nobody named is a surprise. Only for a person at a terminal; a script
+// gets an error, so a run never waits for an answer or depends on the machine.
+async function askAgents(found, question) {
+  console.log(`\n  ${question}\n`);
+  found.forEach((k, i) => console.log(`    ${i + 1}  ${AGENTS[k].display}`));
+  console.log(`\n  Not listed? Add --for <agent>; see skill-land --list\n`);
+  const how = found.length === 1 ? "Enter for 1" : 'Number, several like 1,2, or "all"';
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  // Ctrl-C or Ctrl-D: closing without an answer means no.
+  let answered = false;
+  rl.on("close", () => { if (!answered) { console.log("\n\n  Cancelled. Nothing was changed.\n"); process.exit(1); } });
+  for (;;) {
+    const line = (await new Promise((done) => rl.question(`  ${how}: `, done))).trim().toLowerCase();
+    const picks = line === "all" ? found.map((_, i) => i + 1)
+      : !line && found.length === 1 ? [1]
+      : line.split(/[\s,]+/).filter(Boolean).map(Number);
+    if (picks.length && picks.every((n) => Number.isInteger(n) && n >= 1 && n <= found.length)) {
+      answered = true;
+      rl.close();
+      const chosen = [...new Set(picks)].map((n) => found[n - 1]);
+      console.log(`\n  To skip this question: --for ${chosen.join(",")}`);
+      return chosen;
+    }
+    console.log(`  Please answer with ${found.length === 1 ? "1" : `numbers from 1 to ${found.length}, or "all"`}.`);
+  }
+}
+
 // ---------------------------------------------------------------- first run
 
 // Shown once per machine, only to a person at a terminal: piped output, CI logs
@@ -806,9 +865,11 @@ if (!argv.length) {
   console.log(`
   Get started
 
-    1. Pick your agent      skill-land --list
-    2. Install a skill      skill-land owner/repo --for claude-code
-    3. Check it landed      skill-land owner/repo --for claude-code --verify
+    Install a skill      skill-land owner/repo
+    Check it landed      skill-land owner/repo --verify
+    See every agent      skill-land --list
+
+  It asks which of your agents to use. To name one: --for claude-code
 
   Every file is copied, then read back. If anything didn't land,
   skill-land says so and exits with an error.
@@ -820,16 +881,17 @@ if (!argv.length) {
 
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(`
-  skill-land <source> --for <agent> [options]
+  skill-land <source> [--for <agent>] [options]
 
     <source>     owner/repo | GitHub URL, or a link to one skill's folder
                  | raw .md URL | local path
 
   Options
-    --for <agent>   target agent (repeatable, or comma-separated)
+    --for <agent>   target agent (repeatable, or comma-separated);
+                    without it, asks which of the agents found here to use
     --skill <name>  which skill, when the source contains several
     --all           every skill in the source, not just one
-    --verbose       per-skill detail when --all (default: one line each)
+    --verbose       full detail: hashes, what the skill contains, scan results
     --project       install into ./ instead of the user-global dir
     --dry-run       resolve and report, write nothing
     --verify        check an existing install, write nothing
@@ -877,8 +939,7 @@ const source = argv.find((a, i) => !a.startsWith("--") && !VALUE_FLAGS.has(argv[
 if (!source) die("no source given");
 
 const ALIASES = { claude: "claude-code" };
-const targets = [...new Set(values("--for").map((s) => s.trim()).filter(Boolean).map((s) => ALIASES[s] || s))];
-if (!targets.length) die(`no --for <agent> given\n         known: ${Object.keys(AGENTS).join(", ")}`);
+let targets = [...new Set(values("--for").map((s) => s.trim()).filter(Boolean).map((s) => ALIASES[s] || s))];
 for (const t of targets) if (!AGENTS[t]) die(`unknown agent "${t}"\n         known: ${Object.keys(AGENTS).join(", ")}`);
 
 const isProject = flag("--project");
@@ -896,6 +957,17 @@ if (allSkills && values("--skill").length)
   die("--all and --skill are mutually exclusive: --skill names one, --all takes every one");
 
 const src = resolveSource(source);
+
+// After the source is parsed, so a typo there is not reported after a question.
+if (!targets.length) {
+  const found = detectAgents();
+  if (!found.length || !process.stdin.isTTY || !process.stdout.isTTY || process.env.CI)
+    die(`no --for <agent> given\n` +
+      (found.length ? `         found here: ${found.join(", ")}\n` : "") +
+      `         known: ${Object.keys(AGENTS).join(", ")}`);
+  targets = await askAgents(found, verifyOnly ? "Check which agent?" : "Install for which agent?");
+}
+
 const tmp = mkdtempSync(join(tmpdir(), "skill-install-"));
 // On exit, not in a finally: die() exits directly and would leave the clone behind.
 process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
