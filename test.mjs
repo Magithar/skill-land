@@ -7,7 +7,7 @@
 // Writes only inside a temp HOME, never the caller's real skill directories.
 
 import { execFileSync } from "child_process";
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, existsSync, readFileSync, chmodSync } from "fs";
+import { mkdtempSync, mkdirSync, readdirSync, symlinkSync, writeFileSync, rmSync, existsSync, readFileSync, chmodSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -615,6 +615,63 @@ sys.stdout.buffer.write(out); sys.stdout.flush(); sys.exit(os.waitstatus_to_exit
     r = ask("1\\r", ["not a source"]);
     check("a bad source fails before the prompt", r.code === 1 && /cannot parse source/.test(r.out) && !/Install for which/.test(r.out), r.out);
   }
+}
+
+// Plain `skill-land`: what each agent has, and copies that differ.
+{
+  const check = (name, ok, out) => {
+    if (ok) { pass++; console.log(`  pass  ${name}`); }
+    else { fail++; console.log(`  FAIL  ${name}\n${out}`); }
+  };
+  const home = join(SANDBOX, "view-home");
+  const bin = join(SANDBOX, "view-bin");
+  mkdirSync(bin);
+  for (const b of ["claude", "codex", "gemini"]) writeFileSync(join(bin, b), "#!/bin/sh\n", { mode: 0o755 });
+  const env = { PATH: bin, HOME: home };
+  const put = (dir, name, text, extra) => {
+    const d = join(home, dir, "skills", name);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "SKILL.md"), `---\nname: ${name}\n---\n${text}\n`);
+    for (const f of extra || []) writeFileSync(join(d, f), "x");
+  };
+  const snapshot = () => execFileSync("/bin/ls", ["-lRa", home], { encoding: "utf-8" });
+
+  let r = run([], { env: { PATH: empty, HOME: home } });
+  check("with no agents found, only the quick start", r.code === 0 && /Get started/.test(r.out) && !/Skills in/.test(r.out), r.out);
+
+  put(".claude", "same", "a"); put(".codex", "same", "a", [".DS_Store"]); put(".agents", "same", "a");
+  put(".claude", "drift", "new"); put(".codex", "drift", "old");
+  mkdirSync(join(home, ".codex", "skills", "not-a-skill"));
+  r = run([], { env });
+  check("lists each agent's skills", r.code === 0 && /Claude Code\s+2 skills\n\s+drift, same\n/.test(r.out)
+    && /OpenAI Codex\s+2 skills/.test(r.out) && /Gemini CLI\s+1 skill\n/.test(r.out) && !/not-a-skill/.test(r.out), r.out);
+  check("identical copies are not a conflict", /no conflicting copies/.test(r.out) && !/WARN/.test(r.out), r.out);
+  check("a different version in another agent is a note", /not the same version in every agent: drift\n/.test(r.out), r.out);
+
+  put(".gemini", "clash", "old"); put(".agents", "clash", "new", ["extra.md"]);
+  symlinkSync(join(home, ".agents", "skills", "clash"), join(home, ".codex", "skills", "clash"));
+  const before = snapshot();
+  r = run([], { env });
+  check("two differing copies one agent reads are a conflict", r.code === 0
+    && /WARN  clash: 2 different versions\n\s+A  2 files\s+~\/\.agents\/skills\/clash\n\s+(?:A .*\n\s+)?B  1 file\s+~\/\.gemini\/skills\/clash/.test(r.out)
+    && !/no conflicting copies/.test(r.out), r.out);
+  check("a link to the same copy is not a conflict", /Gemini CLI reads more than one/.test(r.out) && !/Codex/.test(r.out.split("WARN")[1].split("Get started")[0]) && !/Codex and Gemini/.test(r.out), r.out);
+  r = run(["--verbose"], { env });
+  check("--verbose lists every skill with its folder", r.code === 0 && /same\s+~\/\.codex\/skills\/same/.test(r.out), r.out);
+  check("the view changes nothing", snapshot() === before, "files changed");
+
+  // Claude Code names skills by folder, the others by frontmatter.
+  put(".claude", "one-folder", "a"); put(".claude", "other-folder", "b");
+  writeFileSync(join(home, ".claude", "skills", "other-folder", "SKILL.md"), "---\nname: one-folder\n---\nb\n");
+  r = run([], { env });
+  check("two folders sharing a name do not clash in Claude Code", !/WARN  one-folder/.test(r.out), r.out);
+
+  // Several agents, several copies, one skill: one warning.
+  rmSync(join(home, ".codex", "skills", "clash"));
+  put(".codex", "clash", "third");
+  r = run([], { env });
+  check("one skill gets one warning however many agents it affects",
+    (r.out.match(/WARN/g) || []).length === 1 && /OpenAI Codex and Gemini CLI each read more than one/.test(r.out), r.out);
 }
 
 // check-agents.mjs, against a stand-in for codex that lists the directories it is told to.

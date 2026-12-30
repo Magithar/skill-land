@@ -1,8 +1,9 @@
 {
-  "_comment": "Per-agent skill directories. `global` and `alsoWrite` are written on install. `alsoReads` lists directories the agent also loads from but skill-land does not write to; --verify counts a skill found there as installed. ~/.agents/skills checked 2026-12-29: codex 0.172.0 (app-server skills/list), Gemini CLI 0.64.0 (gemini skills list) and agy 1.4.0 (agy -p /skills) each listed a skill present only there; Cursor, GitHub Copilot, opencode and Amp document it as a user-level location. `detect` is how a missing --for finds installed agents: a command on PATH, or a directory holding more than the skills folder an install creates.",
+  "_comment": "Per-agent skill directories. `global` and `alsoWrite` are written on install. `alsoReads` lists directories the agent also loads from but skill-land does not write to; --verify counts a skill found there as installed. ~/.agents/skills checked 2026-12-29: codex 0.172.0 (app-server skills/list), Gemini CLI 0.64.0 (gemini skills list) and agy 1.4.0 (agy -p /skills) each listed a skill present only there; Cursor, GitHub Copilot, opencode and Amp document it as a user-level location. `detect` is how a missing --for finds installed agents: a command on PATH, or a directory holding more than the skills folder an install creates. `namedBy: folder` marks an agent that names a skill by its folder and not its frontmatter, so two folders sharing a frontmatter name do not clash.",
   "agents": {
     "claude-code": {
       "display": "Claude Code",
+      "namedBy": "folder",
       "detect": { "bin": ["claude"], "dir": "~/.claude" },
       "global": "~/.claude/skills",
       "project": ".claude/skills",

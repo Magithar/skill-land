@@ -804,6 +804,121 @@ async function askAgents(found, question) {
   }
 }
 
+// ---------------------------------------------------------------- overview
+
+// Plain `skill-land`: which skills are in the folders each agent reads, and where
+// one agent can reach two copies that differ. Reads folders only, so it is instant
+// and changes nothing. It does not prove an agent loaded a skill (--discover asks),
+// and it cannot say which copy is current without knowing the source.
+const list = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
+
+function skillsIn(base, byFolder) {
+  let entries;
+  try { entries = readdirSync(expand(base)); } catch { return []; }
+  return entries.filter((n) => !n.startsWith(".")).flatMap((n) => {
+    const dir = join(expand(base), n);
+    try {
+      const fm = parseFrontmatter(readFileSync(join(dir, "SKILL.md"), "utf-8"));
+      const name = (!byFolder && fm.name) || n;
+      return [{ name, key: name.toLowerCase(), dir, real: realpathSync(dir) }];
+    } catch { return []; } // no SKILL.md, or a dangling link: not a skill an agent can load
+  });
+}
+
+// One hash for a whole skill. Finder's .DS_Store is not part of it.
+const fingerprints = new Map();
+function fingerprint(real) {
+  if (!fingerprints.has(real)) {
+    const rels = collectSkillFiles(real, "SKILL.md").filter((rel) => basename(rel) !== ".DS_Store");
+    const parts = rels.map((rel) => {
+      try { return `${rel}\0${sha256(readFileSync(join(real, rel)))}`; } catch { return `${rel}\0unreadable`; }
+    });
+    fingerprints.set(real, { hash: sha256(parts.join("\n")), files: rels.length });
+  }
+  return fingerprints.get(real);
+}
+
+// Copies grouped by content, largest first. More than one group means they differ.
+function versionsOf(copies) {
+  const byHash = new Map();
+  for (const c of new Map(copies.map((c) => [c.dir, c])).values()) {
+    const { hash, files } = fingerprint(c.real);
+    if (!byHash.has(hash)) byHash.set(hash, { files, dirs: [] });
+    byHash.get(hash).dirs.push(tilde(c.dir));
+  }
+  return [...byHash.values()].sort((a, b) => b.files - a.files);
+}
+
+function overview(found, verbose) {
+  const width = Math.min(process.stdout.columns || 80, 100) - 6;
+  const everywhere = new Map(); // skill -> every copy any agent here can reach
+  const conflicts = new Map();  // skill -> the agents that reach differing copies, and those copies
+
+  console.log("\n  Skills in the folders your agents read\n");
+  for (const k of found) {
+    const a = AGENTS[k];
+    const byKey = new Map();
+    for (const base of [a.global, ...(a.alsoWrite || []), ...(a.alsoReads || [])])
+      for (const s of skillsIn(base, a.namedBy === "folder")) {
+        byKey.set(s.key, [...(byKey.get(s.key) || []), s]);
+        everywhere.set(s.key, [...(everywhere.get(s.key) || []), s]);
+      }
+    const keys = [...byKey.keys()].sort();
+    console.log(`  ${a.display.padEnd(16)} ${keys.length ? `${keys.length} skill${keys.length === 1 ? "" : "s"}` : "none"}`);
+    if (verbose) {
+      for (const key of keys) for (const s of byKey.get(key)) console.log(`      ${s.name.padEnd(28)} ${tilde(s.dir)}`);
+    } else if (keys.length) {
+      // Two lines of names, then a count: seven agents sharing a folder of forty
+      // skills would otherwise push the conflicts off the screen.
+      const lines = [""];
+      let shown = 0;
+      for (const key of keys) {
+        const word = byKey.get(key)[0].name + (shown === keys.length - 1 ? "" : ", ");
+        if (lines.at(-1) && (lines.at(-1) + word).trimEnd().length > width - (lines.length === 2 ? 10 : 0)) {
+          if (lines.length === 2) break;
+          lines.push("");
+        }
+        lines[lines.length - 1] += word;
+        shown++;
+      }
+      if (shown < keys.length) lines[lines.length - 1] += `+${keys.length - shown} more`;
+      for (const l of lines) console.log(`      ${l.trimEnd()}`);
+    }
+    for (const key of keys) {
+      if (versionsOf(byKey.get(key)).length < 2) continue;
+      if (!conflicts.has(key)) conflicts.set(key, { name: byKey.get(key)[0].name, copies: [], agents: [] });
+      conflicts.get(key).copies.push(...byKey.get(key));
+      conflicts.get(key).agents.push(a.display);
+    }
+  }
+  console.log();
+
+  // The same letter means identical copies.
+  const showVersions = (versions) => {
+    for (const [i, v] of versions.entries()) for (const d of v.dirs)
+      console.log(`          ${String.fromCharCode(65 + i % 26)}  ${`${v.files} file${v.files === 1 ? "" : "s"}`.padEnd(10)} ${d}`);
+  };
+  for (const c of conflicts.values()) {
+    console.log(`  ${amber("WARN")}  ${c.name}: ${versionsOf(c.copies).length} different versions`);
+    showVersions(versionsOf(c.copies));
+    console.log(`        ${list(c.agents)} ${c.agents.length === 1 ? "reads" : "each read"} more than one of these and may load either.`);
+    // The skills CLI rewrites paths and command names per agent, for one.
+    console.log("        Compare them before removing any: some installers adapt a skill to each agent.\n");
+  }
+
+  // Not a conflict: each agent reaches one version, but not the same one.
+  const uneven = [...everywhere].filter(([key]) => !conflicts.has(key))
+    .map(([, copies]) => ({ name: copies[0].name, versions: versionsOf(copies) })).filter((u) => u.versions.length > 1);
+  if (uneven.length) {
+    console.log(`  note  not the same version in every agent: ${uneven.map((u) => u.name).join(", ")}`);
+    if (verbose) for (const u of uneven) { console.log(`        ${u.name}`); showVersions(u.versions); }
+    console.log();
+  }
+  if (!conflicts.size) console.log(`  ${emerald("✓")} no conflicting copies\n`);
+  if (!verbose) console.log("  Every skill and its folder: skill-land --verbose");
+  console.log("  Skills from plugins or projects are not listed.");
+}
+
 // ---------------------------------------------------------------- first run
 
 // Shown once per machine, only to a person at a terminal: piped output, CI logs
@@ -859,9 +974,11 @@ if (argv.includes("--version") || argv.includes("-v")) {
   process.exit(0);
 }
 firstRunBanner();
-// Bare `skill-land` is what a newcomer types first: show the three commands that
-// matter, not the whole option reference.
-if (!argv.length) {
+// Bare `skill-land` is what a newcomer types first: show what their agents have now
+// and the three commands that matter, not the whole option reference.
+if (argv.every((a) => a === "--verbose")) {
+  const found = detectAgents();
+  if (found.length) overview(found, argv.length > 0);
   console.log(`
   Get started
 
@@ -870,10 +987,10 @@ if (!argv.length) {
     See every agent      skill-land --list
 
   It asks which of your agents to use. To name one: --for claude-code
-
+${found.length ? "" : `
   Every file is copied, then read back. If anything didn't land,
   skill-land says so and exits with an error.
-
+`}
   All options: skill-land --help
 `);
   process.exit(0);
@@ -881,6 +998,7 @@ if (!argv.length) {
 
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(`
+  skill-land                 the skills each of your agents has, and any conflicts
   skill-land <source> [--for <agent>] [options]
 
     <source>     owner/repo | GitHub URL, or a link to one skill's folder
