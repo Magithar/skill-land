@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Plain `skill-land` shows what your agents have.** It lists the skills in the folders each agent
+  reads and warns when one agent can reach two copies of a skill that differ. It also notes skills
+  whose version differs from one agent to another. It only reads folders. `skill-land --verbose`
+  lists every skill with its folder.
+
 ## 1.10.0
 
 ### Added
