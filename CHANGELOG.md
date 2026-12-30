@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`--for` is optional at a terminal.** Without it, `skill-land` lists the agents it finds on the
+  machine and asks which to use. Scripts and CI are never asked: a missing `--for` is still an error
+  there, and now also names the agents found.
+
+### Changed
+- **Shorter default output.** Hashes, the full list of what a skill contains and scan details moved
+  behind `--verbose`. The summary still names credential references and destructive commands, and
+  every scan warning is still shown. Exit codes and the `OK`, `FAIL` and `verified` lines are the same.
+
 ## 1.9.0
 
 ### Added

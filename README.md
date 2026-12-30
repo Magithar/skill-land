@@ -63,8 +63,11 @@ Node 18 or later. No dependencies.
 ## Usage
 
 ```bash
-npx skill-land <source> --for <agent> [options]
+npx skill-land <source> [--for <agent>] [options]
 ```
+
+Without `--for`, `skill-land` lists the agents it finds on your machine and asks which to use. In a
+script or CI it never asks: a missing `--for` is an error, so a run does not depend on the machine.
 
 `<source>` is `owner/repo`, a GitHub URL, a raw `.md` URL, or a local folder. A GitHub link to one
 skill's folder works too, copied straight from the browser, on any branch, tag or commit:
@@ -78,7 +81,7 @@ npx skill-land https://github.com/anthropics/skills/tree/main/skills/pdf --for c
 | `--for <agent>` | target agent; repeatable or comma-separated (`claude` is short for `claude-code`) |
 | `--skill <name>` | which skill, when the source contains several |
 | `--all` | every skill in the source, not just one |
-| `--verbose` | per-skill detail when `--all` (default: one line each) |
+| `--verbose` | full detail: hashes, everything the skill contains, scan results; per-skill detail with `--all` |
 | `--project` | install into `./` instead of the user-global directory |
 | `--dry-run` | resolve and report, write nothing |
 | `--verify` | check an existing install, write nothing |
@@ -277,7 +280,14 @@ uv tool install git+https://github.com/NVIDIA/skillspector.git
 ### What always runs: disclosure
 
 A skill is instructions an agent executes with full permissions, so before writing anything
-`skill-land` shows what is actually in the file. No dependencies, so it runs for everyone:
+`skill-land` shows what is actually in the file. No dependencies, so it runs for everyone. By default
+that is one line, which names credential references and destructive commands and counts the rest:
+
+```
+contains 3 shell commands, 1 network host, 5 credential refs (AWS_SECRET_ACCESS_KEY, ~/.ssh, +2 more), 2 destructive commands (rm -rf, git push --force)
+```
+
+`--verbose` lists all of it. Add `--dry-run` to read it before anything is written:
 
 ```
 contains
@@ -332,7 +342,7 @@ with the user. `--strict` blocks on a flag for anyone who wants that.
 | `CAUTION` | installs, findings shown | installs |
 | `DO_NOT_INSTALL` | installs, findings shown | **refuses, exit 1** |
 | scanner error | `treated as NOT scanned` | same |
-| not installed | `NOT SCANNED` + install hint | same |
+| not installed | `NOT SCANNED` (install command with `--verbose`) | same |
 
 ### Baselines are reported, never applied
 
@@ -345,7 +355,7 @@ found in a fetched repo would be strictly less safe than the default.
 Instead its presence is surfaced as a fact about the skill, which is itself a signal:
 
 ```
-security SAFE  SAFE, LOW, score 7, 2 issue(s)
+security SAFE  by SkillSpector
          NOTE this repo ships a baseline suppressing 2 finding(s).
               Scanned WITHOUT it: a baseline from an untrusted repo can hide real findings.
 ```
@@ -465,7 +475,8 @@ CHANGELOG.md                release notes, one section per version
 
 Edit `agents.json`. `global` and `alsoWrite` are the directories installs go to. `alsoReads` lists
 others the agent loads from, which only `--verify` checks. Confirm each one against the real agent
-or its documentation, and note the version and date.
+or its documentation, and note the version and date. `detect` is how a missing `--for` finds the
+agent: a command on `PATH`, or a directory holding more than `skills`, which an install creates.
 
 ---
 
