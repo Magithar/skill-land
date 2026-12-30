@@ -617,6 +617,28 @@ sys.stdout.buffer.write(out); sys.stdout.flush(); sys.exit(os.waitstatus_to_exit
   }
 }
 
+// check-agents.mjs, against a stand-in for codex that lists the directories it is told to.
+{
+  const bin = join(SANDBOX, "agents-bin");
+  mkdirSync(bin);
+  const ask = (reads) => {
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\n[ "$1" = --version ] && echo fake 1.0 && exit\n` +
+      `for d in ${reads}; do for s in "$HOME/$d"/*; do echo "\${s##*/}"; done; done\n`, { mode: 0o755 });
+    try {
+      return { code: 0, out: execFileSync(process.execPath, [join(HERE, "check-agents.mjs"), "codex"],
+        { encoding: "utf-8", env: { PATH: bin }, stdio: ["ignore", "pipe", "pipe"] }) };
+    } catch (e) { return { code: e.status, out: (e.stdout || "") + (e.stderr || "") }; }
+  };
+  const check = (name, r, code, match) => {
+    if (r.code === code && match.test(r.out)) { pass++; console.log(`  pass  ${name}`); }
+    else { fail++; console.log(`  FAIL  ${name}\n${r.out}`); }
+  };
+  check("check-agents passes when the table is right", ask(".codex/skills .agents/skills"), 0, /agents\.json matches/);
+  check("check-agents fails when an agent stops reading a directory", ask(".codex/skills"), 1, /WRONG  ~\/\.agents\/skills  is in agents\.json, but is not read/);
+  check("check-agents fails when an agent starts reading one", ask(".codex/skills .agents/skills .claude/skills"), 1, /WRONG  ~\/\.claude\/skills  is read/);
+  check("check-agents does not pass an empty answer", ask(""), 1, /NOT CHECKED/);
+}
+
 rmSync(SANDBOX, { recursive: true, force: true });
 
 console.log(`\n  ${pass} passed, ${fail} failed\n`);

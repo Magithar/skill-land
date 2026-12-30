@@ -1,0 +1,38 @@
+name: agents
+
+# Asks the latest Codex and Gemini CLI which skill directories they read and
+# compares that with agents.json. See check-agents.mjs.
+#
+# Weekly, so an agent changing is noticed without anyone pushing here. A failed
+# scheduled run is reported by GitHub's own notifications. It is not part of
+# `check`: an agent's new release must not turn an unrelated pull request red.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths: [agents.json, check-agents.mjs, .github/workflows/agents.yml]
+
+# This installs and runs third-party packages at their latest version, so it gets
+# no secrets, no write access, and no token left behind in the checkout.
+permissions:
+  contents: read
+
+jobs:
+  agents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false # one agent failing must not hide the other
+      matrix:
+        include:
+          - { agent: codex, package: "@openai/codex" }
+          - { agent: gemini-cli, package: "@google/gemini-cli" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm install -g ${{ matrix.package }}@latest
+      - run: node check-agents.mjs ${{ matrix.agent }}
