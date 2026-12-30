@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
 
 ### Added
 - **`--for` is optional at a terminal.** Without it, `skill-land` lists the agents it finds on the
